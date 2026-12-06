@@ -20,6 +20,10 @@ KMEDIA_API void kmedia_update(void *handle, const char *id, const char *title,
     int shuffle, int repeat, int liked, int discontinuity);
 KMEDIA_API void *kmedia_native_handle(void *handle);
 KMEDIA_API void kmedia_destroy(void *handle);
+#ifdef _WIN32
+/* Borrowed diagnostic from the last create or update on this thread, or NULL. */
+KMEDIA_API const char *kmedia_windows_last_error(void);
+#endif
 #ifdef __cplusplus
 }
 #endif

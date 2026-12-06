@@ -20,3 +20,20 @@ public class DesktopMediaConfig {
 public expect fun MediaPlatform.Companion.desktop(
     configure: DesktopMediaConfig.() -> Unit = {},
 ): MediaPlatform
+
+internal class WindowsMediaDiagnostics(
+    private val readError: () -> String?,
+    private val reportError: (String, Throwable) -> Unit,
+) {
+    private var lastUpdateError: String? = null
+
+    fun creationFailure(): String = readError() ?: "Could not create Windows media controls"
+
+    fun reportUpdateFailure() {
+        val error = readError()
+        if (error != null && error != lastUpdateError) {
+            reportError("Update Windows media controls", IllegalStateException(error))
+        }
+        lastUpdateError = error
+    }
+}

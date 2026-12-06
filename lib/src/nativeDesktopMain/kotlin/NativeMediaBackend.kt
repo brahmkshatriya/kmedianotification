@@ -8,11 +8,13 @@ import kotlinx.coroutines.*
 import okio.FileSystem
 
 internal fun nativeDesktopPlatform(name: String, busName: String?, desktopEntry: String,
-    window: COpaquePointer?, minimumRate: Double = 0.25, maximumRate: Double = 4.0): MediaPlatform = MediaPlatform {
+    window: COpaquePointer?, minimumRate: Double = 0.25, maximumRate: Double = 4.0,
+    readWindowsError: (() -> String?)? = null): MediaPlatform = MediaPlatform {
     val dispatcher = newSingleThreadContext("KMediaNotification-$name")
     BackendHost(name, MediaCapabilities(if (name == "MPRIS") desktopActions else windowsActions,
         setOf(MediaFeature.Timeline, MediaFeature.Artwork)), dispatcher,
-        { context -> NativeMediaBackend(context, busName, desktopEntry, window, minimumRate, maximumRate, name == "SMTC") }, dispatcher::close)
+        { context -> NativeMediaBackend(context, busName, desktopEntry, window, minimumRate, maximumRate, readWindowsError) },
+        dispatcher::close)
 }
 public class NativeMediaControls internal constructor(public val pointer: COpaquePointer)
 /** The pointer is borrowed and valid only inside block, on the backend dispatcher. */
@@ -20,18 +22,19 @@ public suspend fun MediaSession.withNativeMediaControls(block: (NativeMediaContr
     withNativeAccess(NativeMediaControls::class, block)
 
 private class NativeMediaBackend(private val context: MediaBackendContext, busName: String?, desktopEntry: String,
-    window: COpaquePointer?, minimumRate: Double, maximumRate: Double, private val periodicRefresh: Boolean) : MediaBackend {
+    window: COpaquePointer?, minimumRate: Double, maximumRate: Double, readWindowsError: (() -> String?)?) : MediaBackend {
     private val reference = StableRef.create(context)
     private var handle: COpaquePointer? = null
     private var lastDiscontinuity: Pair<String?, Long>? = null
     private var latest: MediaSessionState? = null
     private var refresh: Job? = null
+    private val windowsDiagnostics = readWindowsError?.let { WindowsMediaDiagnostics(it, context.reportError) }
     private val artwork = DesktopArtwork(FileSystem.SYSTEM, FileSystem.SYSTEM_TEMPORARY_DIRECTORY, context.reportError)
     init {
         try {
             handle = checkNotNull(kmedia_create(staticCFunction(::onCommand), reference.asCPointer(),
                 busName ?: context.id, context.displayName, desktopEntry, window, minimumRate, maximumRate)) {
-                "Could not create system media controls (check the session bus/window and native SDK)"
+                windowsDiagnostics?.creationFailure() ?: "Could not create Linux media controls (check the session bus)"
             }
             kmedia_native_handle(handle)?.let { context.setNativeAccess(NativeMediaControls(it)) }
         } catch (error: Throwable) { reference.dispose(); throw error }
@@ -40,7 +43,7 @@ private class NativeMediaBackend(private val context: MediaBackendContext, busNa
         latest = state
         render(state)
         // Windows asks for periodic timeline updates. This projects cached state; it never queries a player.
-        if (periodicRefresh &&
+        if (windowsDiagnostics != null &&
             state.playback.isAdvancing && refresh?.isActive != true) {
             refresh = context.scope.launch {
                 while (isActive) { delay(5_000); latest?.takeIf { it.playback.isAdvancing }?.let(::render) }
@@ -59,6 +62,7 @@ private class NativeMediaBackend(private val context: MediaBackendContext, busNa
             state.playback.speed, state.volume, if (state.shuffle) 1 else 0, state.repeatMode.ordinal,
             state.liked?.let { if (it) 1 else 0 } ?: -1,
             if (lastDiscontinuity?.first == sample.first && lastDiscontinuity != sample) 1 else 0)
+        windowsDiagnostics?.reportUpdateFailure()
         lastDiscontinuity = sample
     }
     override fun close() {

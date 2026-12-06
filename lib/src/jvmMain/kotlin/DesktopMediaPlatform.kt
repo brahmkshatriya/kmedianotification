@@ -31,6 +31,7 @@ private interface NativeBridge : Library {
         volume: Double, shuffle: Int, repeat: Int, liked: Int, discontinuity: Int)
     fun kmedia_destroy(handle: Pointer)
     fun kmedia_native_handle(handle: Pointer): Pointer?
+    fun kmedia_windows_last_error(): String?
 }
 private class JvmMediaBackend(private val context: MediaBackendContext, config: DesktopMediaConfig, os: String) : MediaBackend {
     private val native: NativeBridge
@@ -43,6 +44,8 @@ private class JvmMediaBackend(private val context: MediaBackendContext, config: 
     private var latest: MediaSessionState? = null
     private var refresh: Job? = null
     private var discontinuity: Pair<String?, Long>? = null
+    private var hasWindowsDiagnostics = os == "windows"
+    private val windowsDiagnostics = if (hasWindowsDiagnostics) WindowsMediaDiagnostics(::readWindowsError, context.reportError) else null
     private val artwork = DesktopArtwork(FileSystem.SYSTEM, FileSystem.SYSTEM_TEMPORARY_DIRECTORY, context.reportError)
     init {
         val arch = if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) "aarch64" else "x86_64"
@@ -57,7 +60,9 @@ private class JvmMediaBackend(private val context: MediaBackendContext, config: 
         }
         native = Native.load(path, NativeBridge::class.java, mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"))
         handle = checkNotNull(native.kmedia_create(callback, null, if (os == "linux") config.linuxBusName else context.id,
-            context.displayName, config.linuxDesktopEntry, config.windowsHandle?.let(::Pointer), 0.25, 4.0)) { "Could not create $os media controls" }
+            context.displayName, config.linuxDesktopEntry, config.windowsHandle?.let(::Pointer), 0.25, 4.0)) {
+            windowsDiagnostics?.creationFailure() ?: "Could not create $os media controls"
+        }
         native.kmedia_native_handle(handle!!)?.let { context.setNativeAccess(JvmNativeMediaControls(Pointer.nativeValue(it))) }
         if (os == "windows") refresh = context.scope.launch {
             while (isActive) { delay(5_000); latest?.takeIf { it.playback.isAdvancing }?.let(::render) }
@@ -74,7 +79,18 @@ private class JvmMediaBackend(private val context: MediaBackendContext, config: 
             state.playback.speed, state.volume, if (state.shuffle) 1 else 0, state.repeatMode.ordinal,
             state.liked?.let { if (it) 1 else 0 } ?: -1,
             if (discontinuity?.first == sample.first && discontinuity != sample) 1 else 0)
+        windowsDiagnostics?.reportUpdateFailure()
         discontinuity = sample
+    }
+    private fun readWindowsError(): String? {
+        if (!hasWindowsDiagnostics) return null
+        return try {
+            native.kmedia_windows_last_error()
+        } catch (_: UnsatisfiedLinkError) {
+            // An app can supply a bridge built before the diagnostic function was added.
+            hasWindowsDiagnostics = false
+            null
+        }
     }
     override fun close() { refresh?.cancel(); handle?.let(native::kmedia_destroy); handle = null; artwork.close(); context.setNativeAccess(null) }
 }
