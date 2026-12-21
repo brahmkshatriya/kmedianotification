@@ -7,6 +7,7 @@ import java.util.Base64
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.test.*
+import kotlin.time.Duration.Companion.seconds
 
 class MprisArtworkTest {
     @Test fun publishesCachedImageWithoutExposingItsRemoteUrl() = runBlocking {
@@ -19,7 +20,7 @@ class MprisArtworkTest {
         try {
             session.publish(MediaSessionState(item = NowPlayingItem("one", title = "Cached artwork", artworkUri = "https://invalid.example/never-load", artwork = MediaArtwork(png))))
             session.activate()
-            withTimeout(10_000) { session.status.first { it is SessionStatus.Active || it is SessionStatus.Unavailable }.also { assertIs<SessionStatus.Active>(it) } }
+            withTimeout(10.seconds) { session.status.first { it is SessionStatus.Active || it is SessionStatus.Unavailable }.also { assertIs<SessionStatus.Active>(it) } }
             val names = command("gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames")
             val owner = Regex("""'(${Regex.escape(name)}\.instance[^']+)'""").find(names)?.groupValues?.get(1)
             assertNotNull(owner, names)

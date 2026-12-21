@@ -1,10 +1,12 @@
-@file:Suppress("UnstableApiUsage")
+@file:OptIn(UnstableApi::class)
 package dev.brahmkshatriya.kmedianotification
 
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import androidx.annotation.OptIn
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.SessionCommand
 
@@ -16,9 +18,9 @@ public data class AndroidMediaButtonIcon(
     val enabled: Boolean = true,
 )
 
-internal const val SetLikedCommand: String = "kmedianotification.setLiked"
-internal const val UnavailableNextCommand: String = "kmedianotification.unavailableNext"
-internal const val UnavailablePreviousCommand: String = "kmedianotification.unavailablePrevious"
+internal const val SET_LIKED_COMMAND: String = "kmedianotification.setLiked"
+internal const val UNAVAILABLE_NEXT_COMMAND: String = "kmedianotification.unavailableNext"
+internal const val UNAVAILABLE_PREVIOUS_COMMAND: String = "kmedianotification.unavailablePrevious"
 
 internal fun AndroidMediaConfig.iconBuilder(
     button: MediaButton, icon: MediaIcon, enabled: Boolean = true,
@@ -92,14 +94,14 @@ internal fun androidMediaButton(
         return builder.setEnabled(true)
             .setDisplayName(application.getString(R.string.kmedia_unavailable_button, application.getString(label)))
             .setSessionCommand(SessionCommand(
-                if (action == MediaAction.Next) UnavailableNextCommand else UnavailablePreviousCommand,
+                if (action == MediaAction.Next) UNAVAILABLE_NEXT_COMMAND else UNAVAILABLE_PREVIOUS_COMMAND,
                 Bundle.EMPTY,
             ))
             .setSlots(if (action == MediaAction.Next) CommandButton.SLOT_FORWARD else CommandButton.SLOT_BACK)
             .build()
     }
     when (action) {
-        MediaAction.SetLiked -> builder.setSessionCommand(SessionCommand(SetLikedCommand, Bundle().apply {
+        MediaAction.SetLiked -> builder.setSessionCommand(SessionCommand(SET_LIKED_COMMAND, Bundle().apply {
             putBoolean("liked", state.liked != true)
             putString("entryId", state.item?.entryId)
         })).setSlots(CommandButton.SLOT_OVERFLOW)

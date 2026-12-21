@@ -1,5 +1,6 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(ExperimentalForeignApi::class)
 package dev.brahmkshatriya.kmedianotification
+import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSData
 import platform.MediaPlayer.MPMediaItemArtwork
 import platform.AppKit.NSImage

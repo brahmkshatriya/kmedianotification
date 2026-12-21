@@ -1,11 +1,15 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class, kotlinx.coroutines.DelicateCoroutinesApi::class,
-    kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@file:OptIn(ExperimentalForeignApi::class, DelicateCoroutinesApi::class, ExperimentalCoroutinesApi::class)
 package dev.brahmkshatriya.kmedianotification
 
 import dev.brahmkshatriya.kmedianotification.interop.*
 import kotlinx.cinterop.*
 import kotlinx.coroutines.*
 import okio.FileSystem
+import kotlin.time.Duration.Companion.seconds
+
+internal fun nativeLinuxPlatform(name: String, busName: String, desktopEntry: String,
+    minimumRate: Double = 0.25, maximumRate: Double = 4.0): MediaPlatform =
+    nativeDesktopPlatform(name, busName, desktopEntry, null, minimumRate, maximumRate)
 
 internal fun nativeDesktopPlatform(name: String, busName: String?, desktopEntry: String,
     window: COpaquePointer?, minimumRate: Double = 0.25, maximumRate: Double = 4.0,
@@ -46,7 +50,7 @@ private class NativeMediaBackend(private val context: MediaBackendContext, busNa
         if (windowsDiagnostics != null &&
             state.playback.isAdvancing && refresh?.isActive != true) {
             refresh = context.scope.launch {
-                while (isActive) { delay(5_000); latest?.takeIf { it.playback.isAdvancing }?.let(::render) }
+                while (isActive) { delay(5.seconds); latest?.takeIf { it.playback.isAdvancing }?.let(::render) }
             }
         } else if (!state.playback.isAdvancing) { refresh?.cancel(); refresh = null }
     }

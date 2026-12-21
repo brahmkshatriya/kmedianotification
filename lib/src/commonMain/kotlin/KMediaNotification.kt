@@ -1,11 +1,23 @@
-@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class, kotlinx.coroutines.DelicateCoroutinesApi::class)
+@file:OptIn(DelicateCoroutinesApi::class)
 package dev.brahmkshatriya.kmedianotification
 
-import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.reflect.KClass
 import kotlin.time.Duration
 
 public sealed interface SessionStatus {
@@ -58,7 +70,8 @@ public class MediaSession internal constructor(
     private val job = SupervisorJob(ownerScope.coroutineContext[Job])
     private val scope = CoroutineScope(ownerScope.coroutineContext + job)
     private val incoming = Channel<MediaCommand>(64)
-    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val cleanupJob = SupervisorJob()
+    private val cleanupScope = CoroutineScope(cleanupJob + Dispatchers.Default)
     private val cleanupDone = CompletableDeferred<Unit>()
     private var binding: Job? = null
     public val supportedActions: Set<MediaAction> = commands.handlers.keys.toSet() +
@@ -69,60 +82,9 @@ public class MediaSession internal constructor(
         .stateIn(scope, SharingStarted.Eagerly, resolveControls(state.value, capabilities.value))
 
     init {
-        scope.launch {
-            for (command in incoming) {
-                if (!admissible(command)) {
-                    mutableEvents.emit(MediaSessionEvent.CommandFinished(command, CommandResult.Rejected("Playback state changed before execution")))
-                    continue
-                }
-                try {
-                    val normalized = if (command == MediaCommand.TogglePlayPause && MediaAction.TogglePlayPause !in commands.handlers) {
-                        if (state.value.playback.playWhenReady) MediaCommand.Pause else MediaCommand.Play
-                    } else command
-                    val result = if (normalized is MediaCommand.Custom) commands.custom[normalized.id]?.invoke(normalized.payload)
-                    else commands.handlers[normalized.action]?.invoke(normalized)
-                    mutableEvents.emit(MediaSessionEvent.CommandFinished(command, result ?: CommandResult.Unsupported))
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (error: Throwable) { reportError("Command ${command.action}", error) }
-            }
-        }
+        scope.launch { runCommandLoop() }
         val worker = scope.launch(host.dispatcher ?: EmptyCoroutineContext, start = CoroutineStart.ATOMIC) {
-            var backend: MediaBackend? = null
-            var failedActivation: Long? = null
-            var generation = 0L
-            val context = MediaBackendContext(id, displayName, this, state, ::effectiveActions,
-                commands.custom.keys.toSet(), ::dispatch, ::reportError,
-                { nativeAccess.value = it }, { mutableCapabilities.value = it })
-            try {
-                combine(state, active, activation, capabilities) { snapshot, enabled, request, _ -> Triple(snapshot, enabled, request) }.collect { (snapshot, enabled, request) ->
-                    if (!enabled) {
-                        runCatching { backend?.close() }.onFailure { reportError("Deactivate media session", it) }; backend = null; nativeAccess.value = null
-                        mutableStatus.value = SessionStatus.Inactive
-                        failedActivation = null
-                    } else if (failedActivation != request) try {
-                        if (backend == null) {
-                            mutableStatus.value = SessionStatus.Connecting
-                            backend = host.create(context)
-                            generation++
-                        }
-                        val controls = resolveControls(snapshot, capabilities.value)
-                        backend?.publish(snapshot.copy(availableActions = controls.actions, buttons = controls.buttons))
-                        mutableStatus.value = SessionStatus.Active(host.name, generation)
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (error: Throwable) {
-                        runCatching { backend?.close() }; backend = null; nativeAccess.value = null
-                        failedActivation = request
-                        mutableStatus.value = SessionStatus.Unavailable("Publish media session", error)
-                        reportError("Publish media session", error)
-                    }
-                }
-            } finally {
-                try { runCatching { backend?.close() }.onFailure { reportError("Close media session", it) } } finally {
-                    nativeAccess.value = null; closed.value = true; incoming.close()
-                    // The dedicated dispatcher is disposed after this coroutine has left it.
-                    // Kotlin/Native waits for worker termination; closing it here would self-join.
-                }
-            }
+            runBackendWorker(id, displayName, this)
         }
         worker.invokeOnCompletion {
             cleanupScope.launch {
@@ -131,9 +93,95 @@ public class MediaSession internal constructor(
                 finally {
                     mutableStatus.value = SessionStatus.Closed
                     cleanupDone.complete(Unit)
-                    cleanupScope.cancel()
+                    cleanupJob.cancel()
                 }
             }
+        }
+    }
+
+    private data class WorkerUpdate(
+        val snapshot: MediaSessionState,
+        val enabled: Boolean,
+        val request: Long,
+    )
+
+    private class WorkerState(
+        var backend: MediaBackend? = null,
+        var failedActivation: Long? = null,
+        var generation: Long = 0L,
+    )
+
+    private suspend fun runCommandLoop() {
+        for (command in incoming) {
+            if (!admissible(command)) {
+                mutableEvents.emit(MediaSessionEvent.CommandFinished(command, CommandResult.Rejected("Playback state changed before execution")))
+                continue
+            }
+            try {
+                val normalized = if (command == MediaCommand.TogglePlayPause && MediaAction.TogglePlayPause !in commands.handlers) {
+                    if (state.value.playback.playWhenReady) MediaCommand.Pause else MediaCommand.Play
+                } else command
+                val result = if (normalized is MediaCommand.Custom) commands.custom[normalized.id]?.invoke(normalized.payload)
+                else commands.handlers[normalized.action]?.invoke(normalized)
+                mutableEvents.emit(MediaSessionEvent.CommandFinished(command, result ?: CommandResult.Unsupported))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                reportError("Command ${command.action}", error)
+            }
+        }
+    }
+
+    private suspend fun runBackendWorker(id: String, displayName: String, workerScope: CoroutineScope) {
+        val workerState = WorkerState()
+        val context = MediaBackendContext(id, displayName, workerScope, state, ::effectiveActions,
+            commands.custom.keys.toSet(), ::dispatch, ::reportError,
+            { nativeAccess.value = it }, { mutableCapabilities.value = it })
+        try {
+            combine(state, active, activation, capabilities) { snapshot, enabled, request, _ ->
+                WorkerUpdate(snapshot, enabled, request)
+            }.collect { update ->
+                processWorkerUpdate(update, workerState, context)
+            }
+        } finally {
+            try {
+                runCatching { workerState.backend?.close() }.onFailure { reportError("Close media session", it) }
+            } finally {
+                nativeAccess.value = null; closed.value = true; incoming.close()
+                // The dedicated dispatcher is disposed after this coroutine has left it.
+                // Kotlin/Native waits for worker termination; closing it here would self-join.
+            }
+        }
+    }
+
+    private fun processWorkerUpdate(update: WorkerUpdate, workerState: WorkerState, context: MediaBackendContext) {
+        if (!update.enabled) {
+            runCatching { workerState.backend?.close() }.onFailure { reportError("Deactivate media session", it) }
+            workerState.backend = null
+            nativeAccess.value = null
+            mutableStatus.value = SessionStatus.Inactive
+            workerState.failedActivation = null
+            return
+        }
+        if (workerState.failedActivation == update.request) return
+        try {
+            if (workerState.backend == null) {
+                mutableStatus.value = SessionStatus.Connecting
+                workerState.backend = host.create(context)
+                workerState.generation++
+            }
+            val controls = resolveControls(update.snapshot, capabilities.value)
+            workerState.backend?.publish(update.snapshot.copy(availableActions = controls.actions, buttons = controls.buttons))
+            mutableStatus.value = SessionStatus.Active(host.name, workerState.generation)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            runCatching { workerState.backend?.close() }
+            workerState.backend = null
+            nativeAccess.value = null
+            workerState.failedActivation = update.request
+            mutableStatus.value = SessionStatus.Unavailable("Publish media session", error)
+            reportError("Publish media session", error)
         }
     }
     public fun publish(state: MediaSessionState) {
@@ -183,8 +231,7 @@ public class MediaSession internal constructor(
             is MediaCommand.SetLiked -> command.entryId
             else -> null
         }
-        if (target != null && target != snapshot.item?.entryId) return false
-        return when (command) {
+        return (target == null || target == snapshot.item?.entryId) && when (command) {
             is MediaCommand.SeekTo -> command.position.isFinite() && command.position >= Duration.ZERO &&
                 snapshot.playback.seekableRange?.let { command.position in it.start..it.end } == true
             is MediaCommand.SeekBy -> command.offset.isFinite() && snapshot.playback.seekableRange != null
@@ -199,13 +246,23 @@ public class MediaSession internal constructor(
         mutableEvents.tryEmit(MediaSessionEvent.Error(operation, error))
     }
     /** Platform extensions use this checked accessor; native handles cannot outlive activation. */
-    public suspend fun <T : Any> withNativeAccess(type: kotlin.reflect.KClass<T>, block: (T) -> Unit): Boolean =
-        if (closed.value) false else withContext(scope.coroutineContext + (host.dispatcher ?: EmptyCoroutineContext)) {
-            val native = nativeAccess.value ?: return@withContext false
-            if (!type.isInstance(native)) return@withContext false
-            @Suppress("UNCHECKED_CAST") block(native as T)
-            true
+    public suspend fun <T : Any> withNativeAccess(type: KClass<T>, block: (T) -> Unit): Boolean {
+        if (closed.value) return false
+        val dispatcher = host.dispatcher ?: scope.coroutineContext[ContinuationInterceptor] ?: EmptyCoroutineContext
+        return try {
+            withContext(dispatcher) {
+                if (closed.value) return@withContext false
+                val native = nativeAccess.value ?: return@withContext false
+                if (!type.isInstance(native)) return@withContext false
+                @Suppress("UNCHECKED_CAST") block(native as T)
+                true
+            }
+        } catch (cancelled: CancellationException) {
+            if (closed.value && currentCoroutineContext()[Job]?.isActive != false) false else throw cancelled
+        } catch (error: Throwable) {
+            if (closed.value) false else throw error
         }
+    }
     /** Await native cleanup before destroying an owning window or stopping its event loop. */
     public suspend fun closeAndJoin() { close(); job.join(); cleanupDone.await() }
     override fun close() {

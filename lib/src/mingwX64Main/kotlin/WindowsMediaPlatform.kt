@@ -1,9 +1,10 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(ExperimentalForeignApi::class)
 package dev.brahmkshatriya.kmedianotification
 
 import dev.brahmkshatriya.kmedianotification.interop.kmedia_windows_last_error
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointed
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.toKString
 

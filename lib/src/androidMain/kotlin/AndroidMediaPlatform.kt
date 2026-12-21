@@ -1,4 +1,5 @@
-@file:Suppress("UnstableApiUsage", "OVERRIDE_DEPRECATION")
+@file:OptIn(UnstableApi::class)
+@file:Suppress("OVERRIDE_DEPRECATION")
 package dev.brahmkshatriya.kmedianotification
 
 import android.app.PendingIntent
@@ -10,20 +11,23 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.MediaItem as AndroidMediaItem
 import androidx.media3.common.MediaMetadata as AndroidMetadata
-import androidx.media3.session.CommandButton
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession as AndroidSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
 public class AndroidNotificationConfig {
@@ -79,23 +83,23 @@ private class AndroidMediaBackend(private val context: MediaBackendContext, priv
                 }
                 val available = AndroidSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 context.customActionIds.forEach { available.add(SessionCommand(it, Bundle.EMPTY)) }
-                available.add(SessionCommand(SetLikedCommand, Bundle.EMPTY))
-                available.add(SessionCommand(UnavailableNextCommand, Bundle.EMPTY))
-                available.add(SessionCommand(UnavailablePreviousCommand, Bundle.EMPTY))
+                available.add(SessionCommand(SET_LIKED_COMMAND, Bundle.EMPTY))
+                available.add(SessionCommand(UNAVAILABLE_NEXT_COMMAND, Bundle.EMPTY))
+                available.add(SessionCommand(UNAVAILABLE_PREVIOUS_COMMAND, Bundle.EMPTY))
                 return Futures.immediateFuture(AndroidSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                     .setAvailableSessionCommands(available.build()).build())
             }
             override fun onCustomCommand(session: AndroidSession, controller: AndroidSession.ControllerInfo,
                 customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-                if (customCommand.customAction == UnavailableNextCommand ||
-                    customCommand.customAction == UnavailablePreviousCommand) {
+                if (customCommand.customAction == UNAVAILABLE_NEXT_COMMAND ||
+                    customCommand.customAction == UNAVAILABLE_PREVIOUS_COMMAND) {
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
-                val command = if (customCommand.customAction == SetLikedCommand) {
+                val command = if (customCommand.customAction == SET_LIKED_COMMAND) {
                     MediaCommand.SetLiked(customCommand.customExtras.getBoolean("liked"), customCommand.customExtras.getString("entryId"))
                 } else MediaCommand.Custom(customCommand.customAction, args.getByteArray("payload") ?: byteArrayOf())
                 val accepted = context.dispatch(command)
-                return Futures.immediateFuture(SessionResult(if (accepted) SessionResult.RESULT_SUCCESS else SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+                return Futures.immediateFuture(SessionResult(if (accepted) SessionResult.RESULT_SUCCESS else SessionError.ERROR_NOT_SUPPORTED))
             }
         }
         val builder = AndroidSession.Builder(application, player).setId(context.id)
@@ -133,7 +137,7 @@ private class SnapshotPlayer(private val context: MediaBackendContext, private v
     private var snapshot = context.state.value
     private var cachedItems: List<NowPlayingItem>? = null
     private var cachedItem: NowPlayingItem? = null
-    private var cachedDuration: kotlin.time.Duration? = null
+    private var cachedDuration: Duration? = null
     private var cachedSeekable = false
     private var cachedLive = false
     private var cachedPlaylist: List<MediaItemData> = emptyList()
@@ -169,7 +173,11 @@ private class SnapshotPlayer(private val context: MediaBackendContext, private v
                     .setMediaType(if (item.kind == MediaKind.Video) AndroidMetadata.MEDIA_TYPE_VIDEO else AndroidMetadata.MEDIA_TYPE_MUSIC)
                 if (item.artwork != null) {
                     metadata.setArtworkData(item.artwork.encodedData, AndroidMetadata.PICTURE_TYPE_FRONT_COVER)
-                } else item.artworkUri?.let { metadata.setArtworkUri(Uri.parse(it)) }
+                } else item.artworkUri?.let {
+                    // androidx.core:core-ktx is not a dependency of this module.
+                    @Suppress("AndroidLintUseKtx")
+                    metadata.setArtworkUri(Uri.parse(it))
+                }
                 config.customizeMetadata?.invoke(item, metadata)
                 val media = AndroidMediaItem.Builder().setMediaId(item.mediaId).setMediaMetadata(metadata.build()).build()
                 MediaItemData.Builder(item.entryId).setMediaItem(media)

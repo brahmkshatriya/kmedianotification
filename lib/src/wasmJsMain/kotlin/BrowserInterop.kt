@@ -1,5 +1,9 @@
-@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+// kotlin.js.js() requires ExperimentalWasmJsInterop on WasmJS.
+@file:OptIn(ExperimentalWasmJsInterop::class)
+@file:Suppress("UnnecessaryOptInAnnotation")
 package dev.brahmkshatriya.kmedianotification
+
+import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.js
 
 internal actual fun installActions(callback: (String, Double) -> Unit): (String, Boolean) -> Boolean = js("""(() => {

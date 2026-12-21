@@ -5,6 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlin.test.*
+import kotlin.time.Duration.Companion.seconds
 
 class MediaSessionControlsTest {
     @Test fun publishesDisabledNextAndRejectsItUntilAvailable() = runBlocking {
@@ -28,22 +29,22 @@ class MediaSessionControlsTest {
         try {
             session.publish(state)
             session.activate()
-            val disabled = withTimeout(5_000) { publications.receiveAsFlow().first { it.item != null } }
+            val disabled = withTimeout(5.seconds) { publications.receiveAsFlow().first { it.item != null } }
             assertEquals(listOf(next), disabled.buttons)
             assertFalse(MediaAction.Next in disabled.availableActions.orEmpty())
             assertFalse(session.dispatch(MediaCommand.Next))
             assertTrue(nextCalls.tryReceive().isFailure)
 
             session.publish(state.copy(availableActions = setOf(MediaAction.Next)))
-            val enabled = withTimeout(5_000) {
+            val enabled = withTimeout(5.seconds) {
                 publications.receiveAsFlow().first { MediaAction.Next in it.availableActions.orEmpty() }
             }
             assertEquals(disabled.buttons, enabled.buttons)
             assertTrue(session.dispatch(MediaCommand.Next))
-            withTimeout(5_000) { nextCalls.receive() }
+            withTimeout(5.seconds) { nextCalls.receive() }
 
             session.publish(state)
-            withTimeout(5_000) {
+            withTimeout(5.seconds) {
                 publications.receiveAsFlow().first { MediaAction.Next !in it.availableActions.orEmpty() }
             }
             assertFalse(session.dispatch(MediaCommand.Next))
@@ -74,13 +75,13 @@ class MediaSessionControlsTest {
         try {
             session.publish(MediaSessionState(item = NowPlayingItem("one", title = "One"), buttons = listOf(MediaButton.Like), liked = false))
             session.activate()
-            withTimeout(5_000) { session.status.first { it is SessionStatus.Active } }
+            withTimeout(5.seconds) { session.status.first { it is SessionStatus.Active } }
             assertFalse(session.dispatch(MediaCommand.SetLiked(true, "old-track")))
             assertTrue(session.dispatch(MediaCommand.SetLiked(true)))
-            assertEquals(MediaCommand.SetLiked(true, "one"), withTimeout(5_000) { received.await() })
-            withTimeout(5_000) { session.controls.first { MediaButton.Like in it.buttons } }
+            assertEquals(MediaCommand.SetLiked(true, "one"), withTimeout(5.seconds) { received.await() })
+            withTimeout(5.seconds) { session.controls.first { MediaButton.Like in it.buttons } }
             backend.await().setCapabilities(MediaCapabilities(emptySet()))
-            withTimeout(5_000) { session.controls.first { it.buttons.isEmpty() && it.actions.isEmpty() } }
+            withTimeout(5.seconds) { session.controls.first { it.buttons.isEmpty() && it.actions.isEmpty() } }
             assertFalse(session.dispatch(MediaCommand.SetLiked(false)))
         } finally {
             session.closeAndJoin()

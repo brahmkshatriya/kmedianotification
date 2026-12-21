@@ -1,20 +1,23 @@
-@file:Suppress("UnstableApiUsage")
+@file:OptIn(UnstableApi::class)
 package dev.brahmkshatriya.kmedianotification
 
 import android.content.Context
+import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
+import androidx.media3.session.R
 import com.google.common.collect.ImmutableList
 
 /** Media3 inserts its own transport buttons on older Android; apply the consumer's icons there too. */
 internal class AndroidNotificationProvider(private val context: Context, private val config: AndroidMediaConfig) :
     DefaultMediaNotificationProvider(context, { config.notification.notificationId },
-        config.notification.channelId, androidx.media3.session.R.string.default_notification_channel_name) {
+        config.notification.channelId, R.string.default_notification_channel_name) {
     override fun getMediaButtons(
         session: MediaSession,
         playerCommands: Player.Commands,
@@ -32,13 +35,13 @@ internal class AndroidNotificationProvider(private val context: Context, private
             buttons.add(if (index < 0) buttons.size else index, button)
         }
         return ImmutableList.copyOf(buttons.map { button ->
-            val (control, icon) = when (button.playerCommand) {
+            val mapped = when (button.playerCommand) {
                 Player.COMMAND_PLAY_PAUSE -> MediaButton.PlayPause to if (showPauseButton) MediaIcon.Pause else MediaIcon.Play
                 Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> MediaButton.Previous to MediaIcon.Previous
                 Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> MediaButton.Next to MediaIcon.Next
                 else -> return@map button
             }
-            config.iconBuilder(control, icon, button.isEnabled).setPlayerCommand(button.playerCommand, button.parameter)
+            config.iconBuilder(mapped.first, mapped.second, button.isEnabled).setPlayerCommand(button.playerCommand, button.parameter)
                 .setDisplayName(button.displayName).setEnabled(button.isEnabled)
                 .setExtras(button.extras).setSlots(*button.slots.toArray()).build()
         })

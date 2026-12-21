@@ -19,7 +19,12 @@ public sealed interface MediaCommand {
     public data class SkipToEntry(val entryId: String) : MediaCommand { override val action: MediaAction = MediaAction.SkipToEntry }
     public data object Raise : MediaCommand { override val action: MediaAction = MediaAction.Raise }
     public data object Quit : MediaCommand { override val action: MediaAction = MediaAction.Quit }
-    public data class Custom(val id: String, val payload: ByteArray = byteArrayOf()) : MediaCommand { override val action: MediaAction = MediaAction.Custom }
+    public data class Custom(val id: String, val payload: ByteArray = byteArrayOf()) : MediaCommand {
+        override val action: MediaAction = MediaAction.Custom
+        override fun equals(other: Any?): Boolean = this === other ||
+            other is Custom && id == other.id && payload.contentEquals(other.payload)
+        override fun hashCode(): Int = 31 * id.hashCode() + payload.contentHashCode()
+    }
     public data class SetLiked(val liked: Boolean, val entryId: String? = null) : MediaCommand { override val action: MediaAction = MediaAction.SetLiked }
 }
 

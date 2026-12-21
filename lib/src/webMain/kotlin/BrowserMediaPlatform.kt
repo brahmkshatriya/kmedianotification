@@ -15,6 +15,17 @@ public fun MediaPlatform.Companion.browser(configure: BrowserMediaConfig.() -> U
         setOf(MediaFeature.Artwork, MediaFeature.Timeline))) { context -> BrowserMediaBackend(context, config) }
 }
 private val browserOwner = MutableStateFlow<MediaBackendContext?>(null)
+private class BrowserAction(val name: String, val action: MediaAction)
+private val browserActions = listOf(
+    BrowserAction("play", MediaAction.Play),
+    BrowserAction("pause", MediaAction.Pause),
+    BrowserAction("stop", MediaAction.Stop),
+    BrowserAction("nexttrack", MediaAction.Next),
+    BrowserAction("previoustrack", MediaAction.Previous),
+    BrowserAction("seekto", MediaAction.SeekTo),
+    BrowserAction("seekforward", MediaAction.SeekBy),
+    BrowserAction("seekbackward", MediaAction.SeekBy),
+)
 private class BrowserMediaBackend(private val context: MediaBackendContext, private val config: BrowserMediaConfig) : MediaBackend {
     private var artwork: MediaArtwork? = null
     private var artworkUrl: String = ""
@@ -34,10 +45,8 @@ private class BrowserMediaBackend(private val context: MediaBackendContext, priv
     init {
         check(browserOwner.compareAndSet(null, context)) { "A browser Media Session is already active" }
         val supported = mutableSetOf<MediaAction>()
-        listOf("play" to MediaAction.Play, "pause" to MediaAction.Pause, "stop" to MediaAction.Stop,
-            "nexttrack" to MediaAction.Next, "previoustrack" to MediaAction.Previous,
-            "seekto" to MediaAction.SeekTo, "seekforward" to MediaAction.SeekBy, "seekbackward" to MediaAction.SeekBy).forEach { (name, action) ->
-            if (setAction(name, false)) supported += action
+        for (entry in browserActions) {
+            if (setAction.invoke(entry.name, false)) supported += entry.action
         }
         val features = mutableSetOf(MediaFeature.Artwork)
         if (MediaAction.Play in supported && MediaAction.Pause in supported) supported += MediaAction.TogglePlayPause
@@ -46,11 +55,9 @@ private class BrowserMediaBackend(private val context: MediaBackendContext, priv
     }
     override fun publish(state: MediaSessionState) {
         val actions = state.availableActions.orEmpty()
-        listOf("play" to MediaAction.Play, "pause" to MediaAction.Pause, "stop" to MediaAction.Stop,
-            "nexttrack" to MediaAction.Next, "previoustrack" to MediaAction.Previous,
-            "seekto" to MediaAction.SeekTo, "seekforward" to MediaAction.SeekBy, "seekbackward" to MediaAction.SeekBy).forEach { (name, action) ->
-            setAction(name, state.item != null && action in actions &&
-                (action != MediaAction.SeekTo || state.playback.seekableRange != null))
+        for (entry in browserActions) {
+            setAction.invoke(entry.name, state.item != null && entry.action in actions &&
+                (entry.action != MediaAction.SeekTo || state.playback.seekableRange != null))
         }
         val item = state.item
         if (artwork != item?.artwork) {
@@ -63,7 +70,7 @@ private class BrowserMediaBackend(private val context: MediaBackendContext, priv
         config.afterPublish?.invoke()
     }
     override fun close() {
-        listOf("play", "pause", "stop", "nexttrack", "previoustrack", "seekto", "seekforward", "seekbackward").forEach { setAction(it, false) }
+        for (entry in browserActions) setAction.invoke(entry.name, false)
         publishWebMedia("", "", "", "", false, false, -1.0, 0.0, 1.0)
         browserOwner.compareAndSet(context, null)
     }

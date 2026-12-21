@@ -8,6 +8,7 @@ import kotlinx.coroutines.*
 import java.nio.file.Files
 import java.util.concurrent.Executors
 import okio.FileSystem
+import kotlin.time.Duration.Companion.seconds
 
 public class JvmNativeMediaControls internal constructor(public val address: Long)
 public suspend fun MediaSession.withDesktopMediaControls(block: (JvmNativeMediaControls) -> Unit): Boolean =
@@ -65,7 +66,7 @@ private class JvmMediaBackend(private val context: MediaBackendContext, config: 
         }
         native.kmedia_native_handle(handle!!)?.let { context.setNativeAccess(JvmNativeMediaControls(Pointer.nativeValue(it))) }
         if (os == "windows") refresh = context.scope.launch {
-            while (isActive) { delay(5_000); latest?.takeIf { it.playback.isAdvancing }?.let(::render) }
+            while (isActive) { delay(5.seconds); latest?.takeIf { it.playback.isAdvancing }?.let(::render) }
         }
     }
     override fun publish(state: MediaSessionState) { latest = state; render(state) }

@@ -1,8 +1,9 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(ExperimentalForeignApi::class)
 package dev.brahmkshatriya.kmedianotification
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import platform.Foundation.*
@@ -110,34 +111,43 @@ private class AppleMediaBackend(private val context: MediaBackendContext, privat
         commands.likeCommand.active = state.liked == true
         commands.likeCommand.localizedTitle = if (state.liked == true) "Unlike" else "Like"
         config.customizeCommands?.invoke(commands)
-        val source = state.item?.artwork ?: state.item?.artworkUri
-        if (artworkSource != source) {
-            artworkTask?.cancel(); artworkTask = null
-            artworkSource = source; artworkUri = state.item?.artworkUri; artwork = null
-            if (source is MediaArtwork) {
-                artwork = source.encodedData.usePinned { pinned ->
-                    createAppleArtwork(NSData.create(bytes = pinned.addressOf(0), length = source.encodedData.size.toULong()))
-                }
-            } else artworkUri?.let { uri -> NSURL.URLWithString(uri)?.let { url ->
-                artworkTask = NSURLSession.sharedSession.dataTaskWithURL(url) { data, _, error ->
-                    context.scope.launch {
-                        if (!closed && artworkSource == uri) {
-                            if (error != null) context.reportError("Load artwork", IllegalStateException(error.localizedDescription))
-                            try {
-                                if (data != null) artwork = createAppleArtwork(data)
-                                latest?.let(::publishInfo)
-                            } catch (cancelled: CancellationException) { throw cancelled }
-                            catch (failure: Throwable) { context.reportError("Publish artwork", failure) }
-                        }
-                    }
-                }.also { it.resume() }
-            } }
-        }
+        updateArtwork(state)
         publishInfo(state)
+    }
+    private fun updateArtwork(state: MediaSessionState) {
+        val source = state.item?.artwork ?: state.item?.artworkUri
+        if (artworkSource == source) return
+        artworkTask?.cancel(); artworkTask = null
+        artworkSource = source; artworkUri = state.item?.artworkUri; artwork = null
+        if (source is MediaArtwork) {
+            artwork = source.encodedData.usePinned { pinned ->
+                createAppleArtwork(NSData.create(bytes = pinned.addressOf(0), length = source.encodedData.size.toULong()))
+            }
+        } else {
+            artworkUri?.let(::loadRemoteArtwork)
+        }
+    }
+    private fun loadRemoteArtwork(uri: String) {
+        val url = NSURL.URLWithString(uri) ?: return
+        artworkTask = NSURLSession.sharedSession.dataTaskWithURL(url) { data, _, error ->
+            context.scope.launch { onRemoteArtworkLoaded(uri, data, error) }
+        }.also { it.resume() }
+    }
+    private fun onRemoteArtworkLoaded(uri: String, data: NSData?, error: NSError?) {
+        if (closed || artworkSource != uri) return
+        if (error != null) context.reportError("Load artwork", IllegalStateException(error.localizedDescription))
+        try {
+            if (data != null) artwork = createAppleArtwork(data)
+            latest?.let(::publishInfo)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Throwable) {
+            context.reportError("Publish artwork", failure)
+        }
     }
     private fun publishInfo(state: MediaSessionState) {
         center.nowPlayingInfo = state.item?.let { item ->
-            mutableMapOf<Any?, Any>(
+            val info: MutableMap<Any?, Any> = mutableMapOf(
                 MPMediaItemPropertyTitle to item.title,
                 MPMediaItemPropertyArtist to item.artists.joinToString(),
                 MPMediaItemPropertyAlbumTitle to item.album.orEmpty(),
@@ -147,15 +157,15 @@ private class AppleMediaBackend(private val context: MediaBackendContext, privat
                 MPNowPlayingInfoPropertyExternalContentIdentifier to item.mediaId,
                 MPNowPlayingInfoPropertyIsLiveStream to state.playback.isLive,
                 MPNowPlayingInfoPropertyMediaType to (if (item.kind == MediaKind.Video) MPNowPlayingInfoMediaTypeVideo else MPNowPlayingInfoMediaTypeAudio).toLong(),
-            ).apply {
-                state.playback.duration?.let { put(MPMediaItemPropertyPlaybackDuration, it.inWholeMilliseconds / 1000.0) }
-                artwork?.let { put(MPMediaItemPropertyArtwork, it) }
-                if (state.queue.isNotEmpty()) {
-                    put(MPNowPlayingInfoPropertyPlaybackQueueIndex, state.queue.indexOfFirst { it.entryId == item.entryId }.coerceAtLeast(0))
-                    put(MPNowPlayingInfoPropertyPlaybackQueueCount, state.queue.size)
-                }
-                config.customizeInfo?.invoke(this)
+            )
+            state.playback.duration?.let { info[MPMediaItemPropertyPlaybackDuration] = it.inWholeMilliseconds / 1000.0 }
+            artwork?.let { info[MPMediaItemPropertyArtwork] = it }
+            if (state.queue.isNotEmpty()) {
+                info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = state.queue.indexOfFirst { it.entryId == item.entryId }.coerceAtLeast(0)
+                info[MPNowPlayingInfoPropertyPlaybackQueueCount] = state.queue.size
             }
+            config.customizeInfo?.invoke(info)
+            info
         }
         center.playbackState = when {
             state.item == null -> MPNowPlayingPlaybackStateStopped
@@ -165,7 +175,7 @@ private class AppleMediaBackend(private val context: MediaBackendContext, privat
     }
     override fun close() {
         closed = true; artworkTask?.cancel()
-        targets.forEach { (command, target) -> command.removeTarget(target); command.enabled = false }
+        targets.forEach { entry -> entry.first.removeTarget(entry.second); entry.first.enabled = false }
         targets.clear(); center.nowPlayingInfo = null; center.playbackState = MPNowPlayingPlaybackStateStopped
         context.setNativeAccess(null)
         appleOwner.compareAndSet(context, null)

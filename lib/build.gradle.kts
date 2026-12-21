@@ -36,6 +36,7 @@ fun KotlinNativeTarget.configureNativeBridge() {
     val source = file("src/nativeInterop/cinterop/kmedia_${if (windows) "windows.cpp" else "linux.c"}")
     val include = file("src/nativeInterop/cinterop/include")
     val compile = tasks.register<Exec>("compileSystemMedia$suffix") {
+        description = "Compiles the native system media bridge for $targetName."
         inputs.file(source)
         inputs.dir(include)
         inputs.property("compiler", compilerOverride.orElse(defaultCompiler.joinToString(" ")))
@@ -50,11 +51,13 @@ fun KotlinNativeTarget.configureNativeBridge() {
     }
     val prebuilt = providers.environmentVariable("KMEDIA_NOTIFICATION_${stem}_PREBUILT_ARCHIVE").orNull?.let(::file)
     val pack = if (prebuilt != null) tasks.register<Copy>("archiveSystemMedia$suffix") {
+        description = "Copies the prebuilt native system media archive for $targetName."
         from(prebuilt)
         into(output)
         rename { archive.get().asFile.name }
         doFirst { require(prebuilt.isFile) { "Missing prebuilt media bridge: $prebuilt" } }
     } else tasks.register<Exec>("archiveSystemMedia$suffix") {
+        description = "Archives the compiled native system media bridge for $targetName."
         dependsOn(compile)
         inputs.file(objectFile)
         outputs.file(archive)
@@ -69,6 +72,7 @@ fun KotlinNativeTarget.configureNativeBridge() {
     val defaultDirs = listOf(if (targetName == "linuxArm64") "/usr/lib/aarch64-linux-gnu" else "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib")
     val linkDirs = configuredDirs ?: defaultDirs
     val generateDefinition = tasks.register("generateSystemMediaDefinition$suffix") {
+        description = "Generates the cinterop definition file for $targetName."
         val base = file("src/nativeInterop/cinterop/kmedia-notification.def")
         inputs.file(base)
         inputs.property("linkDirs", linkDirs)
@@ -144,6 +148,7 @@ val jvmNative = layout.buildDirectory.dir("generated/jvmNative/native/$bridgeOs-
 val jvmCompiler = providers.environmentVariable("KMEDIA_JVM_CC")
     .orElse(if (bridgeOs == "windows") "g++" else "cc")
 val compileJvmBridge = tasks.register<Exec>("compileJvmBridge") {
+    description = "Compiles the host native system media bridge for JVM."
     val source = file("src/nativeInterop/cinterop/kmedia_${when(bridgeOs) { "windows" -> "windows.cpp"; "macos" -> "macos.m"; else -> "linux.c" }}")
     inputs.file(source); inputs.dir("src/nativeInterop/cinterop/include")
     inputs.property("compiler", jvmCompiler)
@@ -170,6 +175,7 @@ tasks.named<ProcessResources>("jvmProcessResources") {
     }
 }
 val javadocJar = tasks.register<Jar>("javadocJar") {
+    description = "Packages the README as a javadoc JAR for Maven publishing."
     archiveClassifier.set("javadoc")
     from(rootProject.file("README.md"))
 }

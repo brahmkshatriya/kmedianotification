@@ -1,9 +1,11 @@
-@file:Suppress("UnstableApiUsage")
+@file:OptIn(UnstableApi::class)
 package dev.brahmkshatriya.kmedianotification
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaSession as AndroidSession
 import kotlinx.coroutines.*
