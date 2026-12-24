@@ -55,8 +55,11 @@ public class MediaSession internal constructor(
     private val closed = MutableStateFlow(false)
     private val active = MutableStateFlow(false)
     private val activation = MutableStateFlow(0L)
+    private val bindHostService = MutableStateFlow(false)
     internal val activationRequested: Boolean get() = active.value
+    internal val isClosed: Boolean get() = closed.value
     internal fun ownsNativeAccess(value: Any?): Boolean = value != null && nativeAccess.value === value
+    internal fun peekNativeAccess(): Any? = nativeAccess.value
     private val mutableState = MutableStateFlow(MediaSessionState())
     public val state: StateFlow<MediaSessionState> = mutableState.asStateFlow()
     private val mutableStatus = MutableStateFlow<SessionStatus>(SessionStatus.Inactive)
@@ -69,6 +72,22 @@ public class MediaSession internal constructor(
     private val nativeAccess = MutableStateFlow<Any?>(null)
     private val job = SupervisorJob(ownerScope.coroutineContext[Job])
     private val scope = CoroutineScope(ownerScope.coroutineContext + job)
+    private val backendScope = CoroutineScope(scope.coroutineContext + (host.dispatcher ?: EmptyCoroutineContext))
+    private val workerState = WorkerState()
+    private val backendContext = MediaBackendContext(
+        id = id,
+        displayName = displayName,
+        scope = backendScope,
+        state = state,
+        availableActions = ::effectiveActions,
+        customActionIds = commands.custom.keys.toSet(),
+        dispatch = ::dispatch,
+        reportError = ::reportError,
+        setNativeAccess = { nativeAccess.value = it },
+        setCapabilities = { mutableCapabilities.value = it },
+        playbackResumption = commands.playbackResumption,
+        shouldBindHostService = { bindHostService.value },
+    )
     private val incoming = Channel<MediaCommand>(64)
     private val cleanupJob = SupervisorJob()
     private val cleanupScope = CoroutineScope(cleanupJob + Dispatchers.Default)
@@ -84,7 +103,7 @@ public class MediaSession internal constructor(
     init {
         scope.launch { runCommandLoop() }
         val worker = scope.launch(host.dispatcher ?: EmptyCoroutineContext, start = CoroutineStart.ATOMIC) {
-            runBackendWorker(id, displayName, this)
+            runBackendWorker()
         }
         worker.invokeOnCompletion {
             cleanupScope.launch {
@@ -103,6 +122,7 @@ public class MediaSession internal constructor(
         val snapshot: MediaSessionState,
         val enabled: Boolean,
         val request: Long,
+        val bindHost: Boolean,
     )
 
     private class WorkerState(
@@ -132,29 +152,45 @@ public class MediaSession internal constructor(
         }
     }
 
-    private suspend fun runBackendWorker(id: String, displayName: String, workerScope: CoroutineScope) {
-        val workerState = WorkerState()
-        val context = MediaBackendContext(id, displayName, workerScope, state, ::effectiveActions,
-            commands.custom.keys.toSet(), ::dispatch, ::reportError,
-            { nativeAccess.value = it }, { mutableCapabilities.value = it })
+    private suspend fun runBackendWorker() {
         try {
-            combine(state, active, activation, capabilities) { snapshot, enabled, request, _ ->
-                WorkerUpdate(snapshot, enabled, request)
+            combine(state, active, activation, bindHostService, capabilities) { snapshot, enabled, request, bindHost, _ ->
+                WorkerUpdate(snapshot, enabled, request, bindHost)
             }.collect { update ->
-                processWorkerUpdate(update, workerState, context)
+                processWorkerUpdate(update)
             }
         } finally {
             try {
                 runCatching { workerState.backend?.close() }.onFailure { reportError("Close media session", it) }
             } finally {
-                nativeAccess.value = null; closed.value = true; incoming.close()
+                workerState.backend = null; nativeAccess.value = null; closed.value = true; incoming.close()
                 // The dedicated dispatcher is disposed after this coroutine has left it.
                 // Kotlin/Native waits for worker termination; closing it here would self-join.
             }
         }
     }
 
-    private fun processWorkerUpdate(update: WorkerUpdate, workerState: WorkerState, context: MediaBackendContext) {
+    /**
+     * Synchronously creates/publishes the backend on the host dispatcher thread (used by
+     * Android's MediaNotificationService during cold onCreate/onGetSession without self-binding).
+     */
+    internal fun activateSynchronouslyForHost() {
+        if (closed.value) return
+        if (!active.value) {
+            activation.update { it + 1 }
+            active.value = true
+        }
+        processWorkerUpdate(
+            WorkerUpdate(
+                snapshot = state.value,
+                enabled = true,
+                request = activation.value,
+                bindHost = bindHostService.value,
+            )
+        )
+    }
+
+    private fun processWorkerUpdate(update: WorkerUpdate) {
         if (!update.enabled) {
             runCatching { workerState.backend?.close() }.onFailure { reportError("Deactivate media session", it) }
             workerState.backend = null
@@ -167,7 +203,7 @@ public class MediaSession internal constructor(
         try {
             if (workerState.backend == null) {
                 mutableStatus.value = SessionStatus.Connecting
-                workerState.backend = host.create(context)
+                workerState.backend = host.create(backendContext)
                 workerState.generation++
             }
             val controls = resolveControls(update.snapshot, capabilities.value)
@@ -204,8 +240,16 @@ public class MediaSession internal constructor(
             catch (error: Throwable) { reportError("Collect playback state", error) }
         }.also { binding = it }
     }
-    public fun activate() { check(!closed.value); activation.update { it + 1 }; active.value = true }
-    public fun deactivate() { active.value = false }
+    public fun activate() {
+        check(!closed.value)
+        bindHostService.value = true
+        activation.update { it + 1 }
+        active.value = true
+    }
+    public fun deactivate() {
+        bindHostService.value = false
+        active.value = false
+    }
     public fun effectiveActions(): Set<MediaAction> = effectiveActions(state.value)
     private fun resolveControls(snapshot: MediaSessionState, capabilities: MediaCapabilities): MediaControls =
         resolveMediaControls(snapshot, supportedActions, commands.custom.keys, capabilities)
@@ -266,6 +310,6 @@ public class MediaSession internal constructor(
     /** Await native cleanup before destroying an owning window or stopping its event loop. */
     public suspend fun closeAndJoin() { close(); job.join(); cleanupDone.await() }
     override fun close() {
-        if (closed.compareAndSet(false, true)) { active.value = false; incoming.close(); job.cancel() }
+        if (closed.compareAndSet(false, true)) { bindHostService.value = false; active.value = false; incoming.close(); job.cancel() }
     }
 }

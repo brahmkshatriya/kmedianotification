@@ -24,6 +24,8 @@ public class MediaBackendContext internal constructor(
     public val reportError: (String, Throwable) -> Unit,
     public val setNativeAccess: (Any?) -> Unit,
     public val setCapabilities: (MediaCapabilities) -> Unit,
+    public val playbackResumption: (suspend (forPlayback: Boolean) -> MediaResumptionResult?)? = null,
+    internal val shouldBindHostService: () -> Boolean = { true },
 )
 
 public class MediaPlatform internal constructor(internal val host: () -> BackendHost) {

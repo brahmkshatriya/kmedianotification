@@ -88,4 +88,38 @@ class MediaSessionControlsTest {
             scope.cancel()
         }
     }
+
+    @Test fun forwardsPlaybackResumptionHandlerToBackend() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val backend = CompletableDeferred<MediaBackendContext>()
+        val requestedFlags = mutableListOf<Boolean>()
+        val item = NowPlayingItem("track-1", title = "Resumed Track", artists = listOf("Artist"))
+        val platform = MediaPlatform.custom("Test", MediaCapabilities(setOf(MediaAction.Play))) { context ->
+            backend.complete(context)
+            object : MediaBackend {
+                override fun publish(state: MediaSessionState) = Unit
+                override fun close() = Unit
+            }
+        }
+        val session = KMediaNotification.create(platform, scope, "resume", "Resume") {
+            onPlay {}
+            onPlaybackResumption { forPlayback ->
+                requestedFlags += forPlayback
+                MediaResumptionResult(items = listOf(item), startIndex = 0, startPosition = 12.seconds)
+            }
+        }
+        try {
+            session.activate()
+            val ctx = withTimeout(5.seconds) { backend.await() }
+            val handler = assertNotNull(ctx.playbackResumption)
+            val metadataOnly = handler(false)
+            val forPlayback = handler(true)
+            assertEquals(listOf(false, true), requestedFlags)
+            assertEquals(MediaResumptionResult(listOf(item), 0, 12.seconds), metadataOnly)
+            assertEquals(MediaResumptionResult(listOf(item), 0, 12.seconds), forPlayback)
+        } finally {
+            session.closeAndJoin()
+            scope.cancel()
+        }
+    }
 }

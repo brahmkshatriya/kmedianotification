@@ -33,6 +33,21 @@ public sealed interface CommandResult {
     public data object Unsupported : CommandResult
     public data class Rejected(val reason: String) : CommandResult
 }
+
+/** Playlist and start position returned to resume playback from an idle/stopped session. */
+public data class MediaResumptionResult(
+    val items: List<NowPlayingItem>,
+    val startIndex: Int = 0,
+    val startPosition: Duration = Duration.ZERO,
+) {
+    init {
+        require(items.isNotEmpty()) { "Resumption result must contain at least one item" }
+        require(startIndex in items.indices) { "Start index $startIndex is out of bounds for ${items.size} items" }
+        require(startPosition.isFinite() && startPosition >= Duration.ZERO) {
+            "Start position must be finite and non-negative"
+        }
+    }
+}
 public interface ActionCodec<T> {
     public fun encode(value: T): ByteArray
     public fun decode(bytes: ByteArray): T
@@ -50,6 +65,7 @@ public class ActionKey<T>(public val id: String, public val codec: ActionCodec<T
 public class MediaCommandsBuilder internal constructor() {
     internal val handlers = mutableMapOf<MediaAction, suspend (MediaCommand) -> CommandResult>()
     internal val custom = mutableMapOf<String, suspend (ByteArray) -> CommandResult>()
+    internal var playbackResumption: (suspend (forPlayback: Boolean) -> MediaResumptionResult?)? = null
     /** Advanced form with explicit outcomes. A command has exactly one owner. */
     public fun handle(action: MediaAction, handler: suspend (MediaCommand) -> CommandResult) {
         require(action !in handlers) { "Handler already registered for $action" }
@@ -74,5 +90,13 @@ public class MediaCommandsBuilder internal constructor() {
     public fun <T> onCustom(key: ActionKey<T>, block: suspend (T) -> Unit) {
         require(key.id !in custom) { "Handler already registered for ${key.id}" }
         custom[key.id] = { bytes -> block(key.codec.decode(bytes)); CommandResult.Completed }
+    }
+    /**
+     * Supplies items to resume when the OS requests recent playback metadata (`forPlayback = false`)
+     * or starts playback from an idle/stopped session (`forPlayback = true`).
+     */
+    public fun onPlaybackResumption(block: suspend (forPlayback: Boolean) -> MediaResumptionResult?) {
+        require(playbackResumption == null) { "Handler already registered for playback resumption" }
+        playbackResumption = block
     }
 }
