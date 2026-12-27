@@ -81,7 +81,7 @@ static GVariant *property(KMedia *m, const char *name) {
     if (!strcmp(name, "Rate")) return g_variant_new_double(m->speed > 0 ? m->speed : 1);
     if (!strcmp(name, "MinimumRate")) return g_variant_new_double((m->actions & (1 << 12)) ? m->minimum_rate : (m->speed > 0 ? m->speed : 1));
     if (!strcmp(name, "MaximumRate")) return g_variant_new_double((m->actions & (1 << 12)) ? m->maximum_rate : (m->speed > 0 ? m->speed : 1));
-    if (!strcmp(name, "CanControl")) return g_variant_new_boolean(m->actions != 0);
+    if (!strcmp(name, "CanControl")) return g_variant_new_boolean(TRUE);
     if (!strcmp(name, "CanGoNext")) return g_variant_new_boolean(m->present && (m->actions & (1 << 4)));
     if (!strcmp(name, "CanGoPrevious")) return g_variant_new_boolean(m->present && (m->actions & (1 << 5)));
     if (!strcmp(name, "CanPlay")) return g_variant_new_boolean(m->present && (m->actions & (1 << 1)));

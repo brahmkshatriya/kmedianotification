@@ -37,6 +37,27 @@ class MprisArtworkTest {
         assertFalse(Files.exists(file))
     }
 
+    @Test fun advertisesCanControlTrueImmediatelyUponRegistration() = runBlocking {
+        if (!System.getProperty("os.name").startsWith("Linux") || System.getenv("DBUS_SESSION_BUS_ADDRESS") == null) return@runBlocking
+        val name = "org.mpris.MediaPlayer2.kmedia_cancontrol_test"
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = KMediaNotification.create(MediaPlatform.desktop { linuxBusName = name }, scope, "cancontrol-test", "CanControl test") { onPlay {} }
+        try {
+            session.activate()
+            withTimeout(10.seconds) { session.status.first { it is SessionStatus.Active || it is SessionStatus.Unavailable }.also { assertIs<SessionStatus.Active>(it) } }
+            val names = command("gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames")
+            val owner = Regex("""'(${Regex.escape(name)}\.instance[^']+)'""").find(names)?.groupValues?.get(1)
+            assertNotNull(owner, names)
+            val canControl = command("gdbus", "call", "--session", "--dest", owner, "--object-path", "/org/mpris/MediaPlayer2", "--method", "org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.Player", "CanControl")
+            assertTrue(canControl.contains("true"), "Expected CanControl=true immediately on registration, got: $canControl")
+            val canPlay = command("gdbus", "call", "--session", "--dest", owner, "--object-path", "/org/mpris/MediaPlayer2", "--method", "org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.Player", "CanPlay")
+            assertTrue(canPlay.contains("false"), "Expected CanPlay=false before any track is loaded, got: $canPlay")
+        } finally {
+            session.closeAndJoin()
+            scope.cancel()
+        }
+    }
+
     private fun command(vararg args: String): String {
         val process = ProcessBuilder(*args).redirectErrorStream(true).start()
         val output = process.inputStream.bufferedReader().readText()
